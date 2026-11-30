@@ -1,0 +1,58 @@
+
+import random
+
+events = [
+    "Ты нашёл заброшенную лабораторию.",
+    "На тебя напал неизвестный робот!",
+    "Ты обнаружил тайник с сокровищами.",
+    "Ты встретил загадочного незнакомца.",
+    "Ты нашёл старый компьютер.",
+    "Вдалеке раздался странный звук."
+]
+
+print("=== ГЕНЕРАТОР СОБЫТИЙ ===")
+
+while True:
+    input("\nНажми Enter, чтобы узнать событие...")
+    
+    event = random.choice(events)
+    print("\nСобытие:", event)
+
+    answer = input("\nПродолжить? (да/нет): ")
+
+    if answer.lower() == "нет":
+        print("Игра окончена!")
+        break
+
+
+
+import time
+
+print("CYBER TERMINAL v1.0")
+print("Введите help для списка команд")
+
+while True:
+    command = input("\nroot@system:~$ ")
+
+    if command == "help":
+        print("Доступные команды:")
+        print("scan - проверка системы")
+        print("time - текущее время")
+        print("exit - выход")
+
+    elif command == "scan":
+        print("Сканирование системы...")
+        time.sleep(1)
+        print("Проверка завершена.")
+        print("Система работает нормально.")
+
+    elif command == "time":
+        print(time.strftime("%H:%M:%S"))
+
+    elif command == "exit":
+        print("Завершение работы...")
+        break
+
+    else:
+        print("Неизвестная команда.")
+
