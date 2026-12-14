@@ -1,0 +1,230 @@
+
+import random
+import json
+import os
+
+SAVE_FILE = "cyber_save.json"
+
+player = {
+    "name": "",
+    "credits": 100,
+    "xp": 0,
+    "level": 1,
+    "wins": 0
+}
+
+
+def save_game():
+    try:
+        with open(SAVE_FILE, "w", encoding="utf-8") as file:
+            json.dump(player, file, ensure_ascii=False, indent=4)
+
+        print("\n[СИСТЕМА] Прогресс сохранён!")
+
+    except OSError:
+        print("[ОШИБКА] Не удалось сохранить игру.")
+
+
+def load_game():
+    global player
+
+    if not os.path.exists(SAVE_FILE):
+        print("[СИСТЕМА] Новая игра.")
+        return
+
+    try:
+        with open(SAVE_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+
+        if not isinstance(data, dict):
+            raise ValueError("Некорректный формат данных")
+
+        required = ["name", "credits", "xp", "level", "wins"]
+
+        for key in required:
+            if key not in data:
+                raise ValueError("Отсутствуют необходимые данные")
+
+        if not isinstance(data["name"], str) or not data["name"].strip():
+            raise ValueError("Некорректное имя")
+
+        for key in ["credits", "xp", "level", "wins"]:
+            value = data[key]
+
+            if type(value) is not int or value < 0:
+                raise ValueError("Некорректные числовые данные")
+
+        if data["level"] < 1:
+            raise ValueError("Некорректный уровень")
+
+        player = {
+            "name": data["name"],
+            "credits": data["credits"],
+            "xp": data["xp"],
+            "level": data["level"],
+            "wins": data["wins"]
+        }
+
+        print("[СИСТЕМА] Сохранение загружено!")
+
+    except (OSError, ValueError, json.JSONDecodeError):
+        print("[ОШИБКА] Сохранение повреждено.")
+        print("[СИСТЕМА] Начинаем новую игру.")
+
+
+def check_level():
+    while player["xp"] >= player["level"] * 100:
+        required_xp = player["level"] * 100
+        player["xp"] -= required_xp
+        player["level"] += 1
+
+        print(f"\n[LEVEL UP] Новый уровень: {player['level']}!")
+
+
+def show_profile():
+    print("\n========== ПРОФИЛЬ ==========")
+    print("Имя:", player["name"])
+    print("Уровень:", player["level"])
+    print("Опыт:", player["xp"])
+    print("До следующего уровня:",
+          player["level"] * 100 - player["xp"])
+    print("Кредиты:", player["credits"])
+    print("Успешные задания:", player["wins"])
+    print("=============================")
+
+
+def mission():
+    print("\n[СИСТЕМА] Генерация задания...")
+
+    secret = random.randint(1, 20)
+    attempts = 5
+
+    print("Угадай число от 1 до 20.")
+    print("У тебя есть 5 попыток.")
+
+    while attempts > 0:
+        try:
+            guess = int(input("\nВведи число: "))
+
+        except ValueError:
+            print("[ОШИБКА] Введи целое число.")
+            continue
+
+        if not 1 <= guess <= 20:
+            print("Число должно быть от 1 до 20.")
+            continue
+
+        if guess == secret:
+            reward = 50 + attempts * 10
+
+            print("\n[УСПЕХ] Задание выполнено!")
+            print("Награда:", reward, "кредитов")
+
+            player["credits"] += reward
+            player["xp"] += 40
+            player["wins"] += 1
+
+            check_level()
+            return
+
+        elif guess < secret:
+            print("Секретное число больше.")
+
+        else:
+            print("Секретное число меньше.")
+
+        attempts -= 1
+        print("Осталось попыток:", attempts)
+
+    print("\n[ПРОВАЛ] Правильный ответ:", secret)
+
+
+def shop():
+    while True:
+        print("\n========== ЧЁРНЫЙ РЫНОК ==========")
+        print("1. Купить 100 опыта — 70 кредитов")
+        print("2. Купить 50 опыта — 120 кредитов")
+        print("3. Вернуться")
+        print("Твой баланс:", player["credits"])
+
+        choice = input("Выбор: ").strip()
+
+        if choice == "1":
+            cost = 70
+            xp_reward = 100
+
+        elif choice == "2":
+            cost = 120
+            xp_reward = 50
+
+        elif choice == "3":
+            return
+
+        else:
+            print("[ОШИБКА] Неизвестная команда.")
+            continue
+
+        if player["credits"] >= cost:
+            player["credits"] -= cost
+            player["xp"] += xp_reward
+
+            print(f"[ПОКУПКА] Получено {xp_reward} опыта!")
+            check_level()
+
+        else:
+            print("[ОШИБКА] Недостаточно кредитов!")
+
+
+def main():
+    print("""
+====================================
+       CYBER TERMINAL v2.2
+====================================
+    """)
+
+    load_game()
+
+    if not player["name"]:
+        player["name"] = input("Введи имя хакера: ").strip()
+
+        if not player["name"]:
+            player["name"] = "Unknown"
+
+    print(f"\nДобро пожаловать, {player['name']}!")
+
+    while True:
+        print("""
+========== ГЛАВНОЕ МЕНЮ ==========
+1. Выполнить задание
+2. Профиль
+3. Чёрный рынок
+4. Сохранить игру
+5. Выход
+=================================
+""")
+
+        choice = input("Команда: ").strip()
+
+        if choice == "1":
+            mission()
+
+        elif choice == "2":
+            show_profile()
+
+        elif choice == "3":
+            shop()
+
+        elif choice == "4":
+            save_game()
+
+        elif choice == "5":
+            save_game()
+            print("Завершение сеанса...")
+            break
+
+        else:
+            print("[ОШИБКА] Неизвестная команда!")
+
+
+if __name__ == "__main__":
+    main()
