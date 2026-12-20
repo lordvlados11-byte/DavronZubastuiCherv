@@ -1,0 +1,532 @@
+
+#!/usr/bin/env python3
+# NIGHT//SHIFT: GHOST PROTOCOL
+# Текстовая киберпанк-RPG. Требуется Python 3.10+.
+
+from __future__ import annotations
+
+import json
+import random
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+SAVE_FILE = Path(__file__).with_name("night_shift_save.json")
+SAVE_VERSION = 3
+MAX_LEVEL = 100
+MAX_CREDITS = 10_000_000
+MAX_REPUTATION = 100_000
+MAX_RAM = 10
+MAX_FIREWALL = 5
+MAX_SCANNER = 5
+PROGRAMS = {"ICE-PICK", "DAEMON-X"}
+
+
+@dataclass
+class Player:
+    name: str = "Rookie"
+    level: int = 1
+    xp: int = 0
+    credits: int = 250
+    reputation: int = 0
+    contracts_done: int = 0
+    hacks_won: int = 0
+    hacks_lost: int = 0
+    ram: int = 3
+    firewall: int = 1
+    scanner: int = 1
+    owned_programs: list[str] = field(default_factory=lambda: ["ICE-PICK"])
+
+    def xp_to_next_level(self) -> int:
+        """Количество XP, необходимое для следующего уровня."""
+        return self.level * 100
+
+    def add_xp(self, amount: int) -> list[str]:
+        """Начисляет опыт, уровни, эдди и RAM. Максимальный уровень — 100."""
+        messages: list[str] = []
+        self.xp += max(0, amount)
+
+        while self.level < MAX_LEVEL and self.xp >= self.xp_to_next_level():
+            self.xp -= self.xp_to_next_level()
+            self.level += 1
+            self.credits = min(MAX_CREDITS, self.credits + 100)
+            self.ram = min(MAX_RAM, self.ram + 1)
+            messages.append(
+                f"LEVEL UP! Теперь уровень {self.level}. "
+                "RAM +1 (если не достигнут максимум), бонус: 100 эдди."
+            )
+
+        if self.level >= MAX_LEVEL:
+            self.xp = 0
+        return messages
+
+
+@dataclass(frozen=True)
+class Contract:
+    title: str
+    client: str
+    difficulty: int
+    reward: int
+    xp: int
+    description: str
+
+
+CONTRACTS = [
+    Contract("Тихий архив", "Мередит Клайн", 1, 120, 45,
+             "Достать фрагмент старого корпоративного архива."),
+    Contract("Призрачный сигнал", "Фиксер Роу", 2, 190, 65,
+             "Найти источник странного сигнала в городской сети."),
+    Contract("Чёрный список", "Эл Капитан", 3, 280, 90,
+             "Извлечь запись из защищённого виртуального хранилища."),
+    Contract("Пепел корпорации", "Неизвестный клиент", 4, 390, 125,
+             "Получить зашифрованное досье. Клиент не задаёт лишних вопросов."),
+    Contract("Протокол Фантом", "Посредник", 5, 550, 170,
+             "Проверить легенду о данных, которых официально не существует."),
+]
+
+SHOP = {
+    "ram": {
+        "name": "Дополнительный RAM-модуль",
+        "price": 180,
+        "description": "+1 RAM кибердека",
+        "max": MAX_RAM,
+    },
+    "firewall": {
+        "name": "Защитный ICE-модуль",
+        "price": 220,
+        "description": "+1 уровень защиты; уменьшает штраф за провал",
+        "max": MAX_FIREWALL,
+    },
+    "scanner": {
+        "name": "Аналитический сканер",
+        "price": 200,
+        "description": "+1 к бонусу награды и доступной сложности контрактов",
+        "max": MAX_SCANNER,
+    },
+    "daemon": {
+        "name": "Программа DAEMON-X",
+        "price": 300,
+        "description": "Открывает одну дополнительную попытку во взломе",
+        "max": 1,
+    },
+}
+
+
+def line() -> None:
+    print("\n" + "─" * 58)
+
+
+def pause() -> None:
+    input("\nНажми Enter, чтобы продолжить...")
+
+
+def ask_int(prompt: str, minimum: int, maximum: int) -> int:
+    """Запрашивает целое число в заданном диапазоне."""
+    while True:
+        raw = input(prompt).strip()
+        try:
+            value = int(raw)
+        except ValueError:
+            print("Введи целое число.")
+            continue
+
+        if minimum <= value <= maximum:
+            return value
+        print(f"Допустимый диапазон: {minimum}–{maximum}.")
+
+
+def clean_name(value: str) -> str:
+    """Убирает лишние пробелы и ограничивает длину позывного."""
+    value = " ".join(value.strip().split())
+    return value[:20] if value else "Rookie"
+
+
+def save_game(player: Player, path: Path | None = None) -> bool:
+    """Сохраняет игру через временный файл, чтобы снизить риск порчи сохранения."""
+    if path is None:
+        path = SAVE_FILE
+    payload = {"version": SAVE_VERSION, "player": asdict(player)}
+    temporary = path.with_suffix(path.suffix + ".tmp")
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+        return True
+    except OSError as exc:
+        print(f"Не удалось сохранить игру: {exc}")
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def _bounded_int(data: dict[str, Any], key: str, default: int,
+                 minimum: int, maximum: int) -> int:
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        value = default
+    return min(maximum, max(minimum, value))
+
+
+def _valid_player(data: Any) -> Player:
+    """Проверяет и нормализует данные персонажа из файла сохранения."""
+    if not isinstance(data, dict):
+        raise ValueError("Неверная структура персонажа.")
+
+    raw_name = data.get("name", "Rookie")
+    name = clean_name(raw_name if isinstance(raw_name, str) else "Rookie")
+
+    raw_programs = data.get("owned_programs", ["ICE-PICK"])
+    if not isinstance(raw_programs, list):
+        raw_programs = ["ICE-PICK"]
+
+    programs = []
+    for program in raw_programs:
+        if isinstance(program, str) and program in PROGRAMS and program not in programs:
+            programs.append(program)
+    if "ICE-PICK" not in programs:
+        programs.insert(0, "ICE-PICK")
+
+    level = _bounded_int(data, "level", 1, 1, MAX_LEVEL)
+    xp = _bounded_int(data, "xp", 0, 0, 100_000)
+    if level >= MAX_LEVEL:
+        xp = 0
+
+    return Player(
+        name=name,
+        level=level,
+        xp=xp,
+        credits=_bounded_int(data, "credits", 250, 0, MAX_CREDITS),
+        reputation=_bounded_int(data, "reputation", 0, 0, MAX_REPUTATION),
+        contracts_done=_bounded_int(data, "contracts_done", 0, 0, 1_000_000),
+        hacks_won=_bounded_int(data, "hacks_won", 0, 0, 1_000_000),
+        hacks_lost=_bounded_int(data, "hacks_lost", 0, 0, 1_000_000),
+        ram=_bounded_int(data, "ram", 3, 1, MAX_RAM),
+        firewall=_bounded_int(data, "firewall", 1, 1, MAX_FIREWALL),
+        scanner=_bounded_int(data, "scanner", 1, 1, MAX_SCANNER),
+        owned_programs=programs,
+    )
+
+
+def load_game(path: Path | None = None) -> Player | None:
+    """Загружает сохранение; при ошибке сообщает о ней и возвращает None."""
+    if path is None:
+        path = SAVE_FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        version = raw.get("version") if isinstance(raw, dict) else None
+        # bool является подклассом int в Python, поэтому проверяем тип строго.
+        if type(version) is not int or version not in (1, 2, SAVE_VERSION):
+            print("Файл сохранения имеет неизвестный формат или версию.")
+            return None
+        # Формат версии 1 совместим с текущим: отсутствующие поля получают значения по умолчанию.
+        return _valid_player(raw.get("player"))
+    except FileNotFoundError:
+        print("Сохранение пока не найдено. Начни новую игру.")
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        print(f"Не удалось загрузить сохранение: {exc}")
+    return None
+
+
+def show_status(player: Player) -> None:
+    line()
+    print(f"  NETRUNNER: {player.name}   //   УРОВЕНЬ {player.level}")
+    print(f"  Эдди: {player.credits} | Репутация: {player.reputation}")
+    if player.level < MAX_LEVEL:
+        xp_display = f"{player.xp}/{player.xp_to_next_level()}"
+    else:
+        xp_display = "МАКСИМАЛЬНЫЙ УРОВЕНЬ"
+    print(f"  XP: {xp_display} | RAM: {player.ram}/{MAX_RAM}")
+    print(f"  Firewall: {player.firewall}/{MAX_FIREWALL} | "
+          f"Сканер: {player.scanner}/{MAX_SCANNER}")
+    print(f"  Контракты: {player.contracts_done} | "
+          f"Успешные взломы: {player.hacks_won} | Неудачные: {player.hacks_lost}")
+    print("  Программы: " + ", ".join(player.owned_programs))
+    line()
+
+
+def breach_protocol(player: Player, difficulty: int) -> bool:
+    """Безопасная игровая головоломка с вымышленными символами."""
+    symbols = ["NEU", "ICE", "RAM", "HEX", "SYN", "GHO"]
+    length = min(5, 2 + difficulty)
+    secret = random.sample(symbols, length)
+
+    attempts = min(6, 2 + player.ram // 3)
+    if "DAEMON-X" in player.owned_programs:
+        attempts = min(6, attempts + 1)
+
+    line()
+    print("       BREACH PROTOCOL // ЛОКАЛЬНЫЙ СИМУЛЯТОР")
+    print("Цель: введи последовательность символов через пробел.")
+    print("Символы: " + " / ".join(symbols))
+    print(f"Длина кода: {length} | Попыток: {attempts}")
+    print("Неверный формат не расходует попытку. Совпадения считаются по позициям.")
+
+    used_attempts = 0
+    while used_attempts < attempts:
+        raw = input(
+            f"\n[{used_attempts + 1}/{attempts}] Код> "
+        ).strip().upper().split()
+
+        if (len(raw) != length
+                or any(token not in symbols for token in raw)
+                or len(set(raw)) != len(raw)):
+            print(f"Нужно ввести ровно {length} разных символа из списка. "
+                  "Эта попытка не засчитана.")
+            continue
+
+        used_attempts += 1
+        matches = sum(a == b for a, b in zip(raw, secret))
+
+        if matches == length:
+            print("\n[ACCESS GRANTED] Последовательность принята.")
+            return True
+
+        print(f"Совпадений на правильных позициях: {matches}")
+
+    print("\n[ACCESS DENIED] Сессия завершена. Попробуй улучшить кибердек.")
+    return False
+
+
+def max_contract_difficulty(player: Player) -> int:
+    """Вычисляет максимальную доступную сложность контрактов."""
+    return min(5, 1 + player.level // 2 + player.scanner - 1)
+
+
+def choose_contract(player: Player) -> Contract | None:
+    available = [
+        contract for contract in CONTRACTS
+        if contract.difficulty <= max_contract_difficulty(player)
+    ]
+
+    if not available:
+        print("Сейчас нет доступных контрактов.")
+        return None
+
+    print("\nДОСТУПНЫЕ КОНТРАКТЫ")
+    for index, contract in enumerate(available, 1):
+        bonus = player.scanner * 5
+        print(
+            f"{index}. {contract.title} | сложность {contract.difficulty}/5 | "
+            f"{contract.reward + bonus} эдди | {contract.xp} XP"
+        )
+        print(f"   Клиент: {contract.client}. {contract.description}")
+
+    print("0. Назад")
+    choice = ask_int("Выбор> ", 0, len(available))
+    if choice == 0:
+        return None
+    return available[choice - 1]
+
+
+def run_contract(player: Player) -> None:
+    contract = choose_contract(player)
+    if contract is None:
+        return
+
+    print(f"\nЗаказ принят: {contract.title}")
+    if breach_protocol(player, contract.difficulty):
+        reward = contract.reward + player.scanner * 5
+        player.credits = min(MAX_CREDITS, player.credits + reward)
+        player.reputation = min(
+            MAX_REPUTATION,
+            player.reputation + contract.difficulty * 2,
+        )
+        player.contracts_done = min(1_000_000, player.contracts_done + 1)
+        player.hacks_won = min(1_000_000, player.hacks_won + 1)
+        print(f"Контракт выполнен! Получено {reward} эдди и {contract.xp} XP.")
+        for message in player.add_xp(contract.xp):
+            print(message)
+    else:
+        # Firewall уменьшает игровой штраф, но не может сделать его отрицательным.
+        base_penalty = 15 * contract.difficulty
+        penalty = max(0, base_penalty - (player.firewall - 1) * 5)
+        penalty = min(player.credits, penalty)
+        player.credits -= penalty
+        player.hacks_lost = min(1_000_000, player.hacks_lost + 1)
+        print(f"Сессия сорвана. Потеряно {penalty} эдди на восстановление доступа.")
+
+    save_game(player)
+
+
+def shop_item_level(player: Player, key: str) -> int:
+    """Возвращает текущий уровень улучшения или 0/1 для программы."""
+    if key == "daemon":
+        return 1 if "DAEMON-X" in player.owned_programs else 0
+    return int(getattr(player, key))
+
+
+def visit_shop(player: Player) -> None:
+    keys = list(SHOP)
+
+    while True:
+        line()
+        print(f"BLACK MARKET // Баланс: {player.credits} эдди")
+
+        for index, key in enumerate(keys, 1):
+            item = SHOP[key]
+            current = shop_item_level(player, key)
+            status = "УЖЕ КУПЛЕНО" if key == "daemon" and current else (
+                "МАКС." if current >= item["max"] else f"{item['price']} эдди"
+            )
+            print(
+                f"{index}. {item['name']} — {item['description']} [{status}]"
+            )
+
+        print("0. Назад")
+        choice = ask_int("Покупка> ", 0, len(keys))
+        if choice == 0:
+            return
+
+        key = keys[choice - 1]
+        item = SHOP[key]
+        current = shop_item_level(player, key)
+
+        if current >= item["max"]:
+            print("Это улучшение уже достигло максимального уровня.")
+        elif player.credits < item["price"]:
+            print("Недостаточно эдди.")
+        else:
+            player.credits -= item["price"]
+            if key == "daemon":
+                player.owned_programs.append("DAEMON-X")
+            else:
+                setattr(player, key, current + 1)
+
+            print(f"Приобретено: {item['name']}.")
+            save_game(player)
+
+        pause()
+
+
+def random_event(player: Player) -> None:
+    events = [
+        ("Уличный торговец узнал тебя и вернул старый долг.", 45, 0),
+        ("Ты нашёл забытый платёжный чип в автомате.", 30, 0),
+        ("Фиксер прислал чаевые за прошлую работу.", 70, 2),
+        ("Сбой городского терминала задержал твою выплату.", -25, 0),
+        ("Ты помог новичку разобраться с интерфейсом кибердека.", 0, 3),
+    ]
+    message, credits_change, reputation_change = random.choice(events)
+
+    old_credits = player.credits
+    player.credits = min(
+        MAX_CREDITS,
+        max(0, player.credits + credits_change),
+    )
+    actual_credit_change = player.credits - old_credits
+    player.reputation = min(
+        MAX_REPUTATION,
+        max(0, player.reputation + reputation_change),
+    )
+
+    print(f"\n[СЛУЧАЙНОЕ СОБЫТИЕ] {message}")
+    if actual_credit_change:
+        print(f"Изменение баланса: {actual_credit_change:+} эдди.")
+    if reputation_change:
+        print(f"Изменение репутации: {reputation_change:+}.")
+    save_game(player)
+
+
+def new_game() -> Player:
+    line()
+    print("NIGHT//SHIFT: GHOST PROTOCOL")
+    name = clean_name(input("Позывной нетраннера> "))
+    player = Player(name=name)
+    print(f"Добро пожаловать в сеть, {player.name}.")
+    print("Твой кибердек готов. Первый контракт уже ждёт.")
+    save_game(player)
+    return player
+
+
+def main_menu() -> None:
+    print(r"""
+ _   _ ___ ____ _   _ _____   ____  _   _ ___ _____ _____
+| \ | |_ _/ ___| | | |_   _| / ___|| | | |_ _|  ___|  ___|
+|  \| || | |  _| |_| | | |   \___ \| |_| || || |_  | |_ 
+| |\  || | |_| |  _  | | |    ___) |  _  || ||  _| |  _|
+|_| \_|___\____|_| |_| |_|   |____/|_| |_|___|_|   |_|
+                 G H O S T   P R O T O C O L
+""")
+    print("1. Новая игра")
+    print("2. Загрузить сохранение")
+    print("0. Выход")
+
+
+def game_loop(player: Player) -> None:
+    try:
+        while True:
+            line()
+            print(
+                f"NIGHT//SHIFT 2077  |  {player.name}  |  {player.credits} эдди"
+            )
+            print("1. Профиль и кибердек")
+            print("2. Взять контракт")
+            print("3. Чёрный рынок / улучшения")
+            print("4. Случайное событие")
+            print("5. Сохранить игру")
+            print("0. Выйти в главное меню")
+
+            choice = ask_int("Команда> ", 0, 5)
+
+            if choice == 0:
+                save_game(player)
+                return
+            elif choice == 1:
+                show_status(player)
+                pause()
+            elif choice == 2:
+                run_contract(player)
+                pause()
+            elif choice == 3:
+                visit_shop(player)
+            elif choice == 4:
+                random_event(player)
+                pause()
+            elif choice == 5:
+                if save_game(player):
+                    print("[SAVE COMPLETE] Прогресс сохранён.")
+                pause()
+    except (KeyboardInterrupt, EOFError):
+        # Не теряем прогресс при Ctrl+C или завершении ввода во время игры.
+        print("\nСеанс прерван. Сохраняю прогресс...")
+        save_game(player)
+        print("Сеанс завершён. До встречи в Найт-Сити.")
+
+
+def main() -> None:
+    random.seed()
+    while True:
+        main_menu()
+        choice = ask_int("Выбор> ", 0, 2)
+
+        if choice == 0:
+            print("Соединение завершено. Увидимся в Найт-Сити.")
+            break
+        elif choice == 1:
+            if SAVE_FILE.exists():
+                print("\nНайдено существующее сохранение.")
+                overwrite = ask_int(
+                    "Начать заново и заменить его? (1 — да, 0 — нет)> ", 0, 1
+                )
+                if overwrite == 0:
+                    continue
+            player = new_game()
+            game_loop(player)
+        elif choice == 2:
+            player = load_game()
+            if player is not None:
+                print(f"С возвращением, {player.name}.")
+                game_loop(player)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\nСеанс завершён. До встречи в Найт-Сити.")
